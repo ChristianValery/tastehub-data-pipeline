@@ -1,0 +1,13 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["data_generator"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["data_generator", "tests"]
+# Folders of the first version, checked once they are reworked (steps 3 to 5)
+extend-exclude = ["database", "spark_jobs", "dashboard", "data_generator/models.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

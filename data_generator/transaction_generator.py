@@ -1,275 +1,240 @@
 """
-This module contains classes to generate random sales transactions.
+Simulation of TasteHub sales.
 
-Classes:
---------
-Product
-    A class to represent a product.
-Store
-    A class to represent a store.
-TransactionItem
-    A class to represent a sales transaction item.
-Transaction
-    A class to represent a sales transaction.
+This module has no dependency on Kafka or PostgreSQL: it only turns a catalogue
+(products and stores) and a random seed into sales. The same seed always gives
+the same sales.
+
+Three rules shape the simulated demand:
+
+- opening hours: 06:00 to 21:00, closed on Sundays;
+- activity: more sales at rush hours and towards the end of the week;
+- season: cold drinks are chosen more often in summer, hot drinks in winter.
 """
 
 
-from datetime import datetime
-import random
-from typing import List, NamedTuple
-from multiprocessing import Pool
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from typing import NamedTuple
 
-import pandas as pd
 import numpy as np
-from tqdm import tqdm
+
+OPENING_HOUR = 6
+CLOSING_HOUR = 21  # Exclusive: the last sales happen before 21:00
+
+# Relative activity of each opening hour
+HOUR_WEIGHTS: dict[int, float] = {
+    **dict.fromkeys(range(OPENING_HOUR, CLOSING_HOUR), 1.0),
+    **dict.fromkeys(range(6, 9), 1.5),  # Morning rush
+    **dict.fromkeys(range(11, 14), 2.0),  # Lunch rush
+    **dict.fromkeys(range(17, 20), 1.8),  # Evening rush
+}
+
+# Relative activity of each day, from Monday (0) to Sunday (6, closed)
+DAY_WEIGHTS: dict[int, float] = {
+    0: 1.0, 1: 1.2, 2: 1.2, 3: 1.3, 4: 1.5, 5: 1.0, 6: 0.0}
+
+SUMMER_MONTHS = {6, 7, 8}
+WINTER_MONTHS = {12, 1, 2}
+
+# Quantity bought of each product: small quantities are the most frequent
+QUANTITIES = [1, 2, 3, 4, 5, 6]
+QUANTITY_PROBABILITIES = [0.6, 0.2, 0.1, 0.07, 0.02, 0.01]
+
+AVERAGE_PRODUCTS_PER_TRANSACTION = 3
 
 
 class Product(NamedTuple):
-    """
-    A class to represent a product.
-
-    Attributes:
-    -----------
-    id : int
-        The product ID.
-    name : str
-        The product name.
-    price : float
-        The product price.
-    category : str
-        The product category.
-    """
+    """A product of the catalogue, with its unit price in euros."""
     id: int
     name: str
-    price: float
+    price: Decimal
     category: str
 
-class Store(NamedTuple):
-    """
-    A class to represent a store.
 
-    Attributes:
-    -----------
-    id : int
-        The store ID.
-    name : str
-        The store name.
-    city : str
-        The store city.
-    """
+class Store(NamedTuple):
+    """A point of sale."""
     id: int
     name: str
     city: str
 
-class TransactionItem(NamedTuple):
-    """
-    A class to represent a sales transaction item.
 
-    Attributes:
-    -----------
-    product_id : int
-        The product ID.
-    quantity : int
-        The quantity of the product.
-    amount : float
-        The amount of the product.
-    """
+class TransactionItem(NamedTuple):
+    """One line of a sale: a product, its quantity and the amount in euros."""
     product_id: int
     quantity: int
-    amount: float
+    amount: Decimal
 
 
 class Transaction(NamedTuple):
-    """
-    A class to represent a sales transaction.
-
-    Attributes:
-    -----------
-    transaction_id : int
-        The transaction ID.
-    store_id : int
-        The store ID.
-    timestamp : str
-        The transaction timestamp.
-    total_amount : float
-        The total amount of the transaction.
-    
-    """
+    """A sale. Its total amount is the sum of the amounts of its items."""
     store_id: int
-    timestamp: str
-    total_amount: float
-    items: List[TransactionItem]
+    timestamp: datetime
+    total_amount: Decimal
+    items: list[TransactionItem]
 
 
-def generate_transactions_for_day_wrapper(args):
+def get_activity_weight(timestamp: datetime) -> float:
     """
-    Wrapper function to call generate_transactions_for_day with additional arguments.
+    Return the relative activity at a given time, or 0 when stores are closed.
     """
-    simulator, date, base_transactions_per_day = args
-    return simulator.generate_transactions_for_day(date, base_transactions_per_day)
+    return (DAY_WEIGHTS[timestamp.weekday()]
+            * HOUR_WEIGHTS.get(timestamp.hour, 0.0))
 
+
+def get_category_boosts(month: int) -> dict[str, float]:
+    """
+    Return the seasonal demand factor of each category that has one.
+    """
+    return {
+        "Cold Drinks": 2.0 if month in SUMMER_MONTHS else 0.8,
+        "Hot Drinks": 2.0 if month in WINTER_MONTHS else 1.0,
+    }
 
 
 class TransactionSimulator:
     """
-    This class simulates sales transactions based on products, stores, and probabilities.
+    Simulate sales from a list of products and a list of stores.
 
-    Attributes:
+    Parameters:
     -----------
     products : List[Product]
-        A list of products.
+        The catalogue.
     stores : List[Store]
-        A list of stores.
-    probabilities : List[float]
-        A list of probabilities for each store.
+        The points of sale.
+    store_probabilities : List[float], optional
+        Share of the sales made by each store. Uniform by default.
+    product_probabilities : List[float], optional
+        Popularity of each product, before the seasonal effect. Uniform by default.
+    seed : int, optional
+        Seed of the random generator. Without it, each run gives different sales.
     """
 
     def __init__(self,
-                 products: List[Product],
-                 stores: List[Store],
-                 store_probabilities: List[float] = None,
-                 product_probabilities: List[float] = None):
+                 products: list[Product],
+                 stores: list[Store],
+                 store_probabilities: list[float] | None = None,
+                 product_probabilities: list[float] | None = None,
+                 seed: int | None = None):
+        if not products or not stores:
+            raise ValueError("At least one product and one store are required.")
+
         self.products = products
         self.stores = stores
-        if store_probabilities is None:
-            store_probabilities = [1 / len(stores)] * len(stores)
-        self.store_probabilities = store_probabilities
-        if product_probabilities is None:
-            product_probabilities = [1 / len(products)] * len(products)
-        self.product_probabilities = product_probabilities
+        self.store_probabilities = self._normalize(
+            store_probabilities or [1.0] * len(stores))
+        self.product_probabilities = self._normalize(
+            product_probabilities or [1.0] * len(products))
+        self.rng = np.random.default_rng(seed)
 
-    def get_transaction_probability(self, timestamp: datetime) -> float:
+    @staticmethod
+    def _normalize(weights: list[float]) -> np.ndarray:
+        """Scale weights so that they sum to 1."""
+        weights = np.asarray(weights, dtype=float)
+        return weights / weights.sum()
+
+    def get_product_probabilities(self, month: int) -> np.ndarray:
         """
-        Determines the probability of transactions occurring based on time, day, and month.
+        Return the probability of choosing each product in a given month.
+
+        The season changes what customers buy, not what they pay.
         """
-        hour = timestamp.hour
-        day_of_week = timestamp.weekday()
-        month = timestamp.month
+        boosts = get_category_boosts(month)
+        factors = [boosts.get(product.category, 1.0) for product in self.products]
+        return self._normalize(self.product_probabilities * factors)
 
-        # Base probabilities (adjust for morning/lunch/dinner rushes)
-        hour_weights = {
-            **dict.fromkeys(range(6, 9), 1.5),  # Morning rush (6 AM - 9 AM)
-            **dict.fromkeys(range(11, 14), 2.0),  # Lunch rush (11 AM - 2 PM)
-            **dict.fromkeys(range(17, 20), 1.8),  # Evening rush (5 PM - 8 PM)
-        }
-
-        # Stores open from 06:00 to 21:00, closed on Sundays
-        if hour < 6 or hour >= 21 or day_of_week == 6:
-            return 0.0, {}
-
-        # Lower transactions on weekends, closed on Sundays
-        day_weights = {0: 1.0, 1: 1.2, 2: 1.2, 3: 1.3,
-                       4: 1.5, 5: 1.0, 6: 0.0}  # Sunday closed
-
-        # Seasonal variations
-        summer_months = {6, 7, 8}
-        winter_months = {12, 1, 2}
-        category_boost = {
-            "Cold Drinks": 2.0 if month in summer_months else 0.8,
-            "Hot Drinks": 2.0 if month in winter_months else 1.0
-        }
-
-        base_prob = hour_weights.get(hour, 1.0) * day_weights[day_of_week]
-        return base_prob, category_boost
-
-    def generate_transaction(self, timestamp: datetime = None) -> Transaction:
+    def generate_transaction(self, timestamp: datetime) -> Transaction | None:
         """
-        Generates a more realistic sales transaction.
+        Generate one sale at the given time, or None when stores are closed.
         """
-        if timestamp is None:
-            timestamp = datetime.now()
+        if get_activity_weight(timestamp) == 0.0:
+            return None
 
-        store_index = np.random.choice(
-            len(self.stores), p=self.store_probabilities)
-        store = self.stores[store_index]
-        base_prob, category_boost = self.get_transaction_probability(timestamp)
+        store = self.stores[
+            self.rng.choice(len(self.stores), p=self.store_probabilities)]
 
-        if base_prob == 0.0:
-            return None  # No transactions when stores are closed
-
-        num_products = max(1, np.random.poisson(
-            3) if random.random() < base_prob else 1)
-        product_indices = np.random.choice(
+        # At least one product, and never more than the catalogue holds
+        number_of_products = min(
+            max(1, self.rng.poisson(AVERAGE_PRODUCTS_PER_TRANSACTION)),
+            len(self.products))
+        product_indices = self.rng.choice(
             len(self.products),
-            num_products,
+            size=number_of_products,
             replace=False,
-            p=self.product_probabilities)
-        chosen_products = [self.products[i] for i in product_indices]
+            p=self.get_product_probabilities(timestamp.month))
+        quantities = self.rng.choice(
+            QUANTITIES, size=number_of_products, p=QUANTITY_PROBABILITIES)
 
-        quantity_choices = [1, 2, 3, 4, 5, 6]
-        quantity_weights = [0.6, 0.2, 0.1, 0.07, 0.02, 0.01]
-        quantities = random.choices(
-            quantity_choices, weights=quantity_weights, k=num_products)
-        quantities = [random.randint(1, 5) for _ in chosen_products]
-        transaction_items = [
-            TransactionItem(p.id, q, p.price * q *
-                            category_boost.get(p.category, 1.0))
-            for p, q in zip(chosen_products, quantities)
-        ]
+        items = []
+        for index, quantity in zip(product_indices, quantities, strict=True):
+            product = self.products[index]
+            # NumPy integers are converted: Decimal and JSON do not accept them
+            items.append(TransactionItem(
+                product.id, int(quantity), product.price * int(quantity)))
 
-        total_amount = sum(item.amount for item in transaction_items)
-        return Transaction(store.id,
-                           timestamp.strftime('%Y-%m-%d %H:%M:%S'),
-                           total_amount,
-                           transaction_items)
+        return Transaction(
+            store.id,
+            timestamp,
+            sum(item.amount for item in items),
+            items)
 
     def generate_transactions_for_day(
             self,
-            current_date: datetime,
-            base_transactions_per_day: int) -> List[Transaction]:
+            day: date,
+            base_transactions_per_day: int) -> list[Transaction]:
         """
-        Generate transactions for a single day.
+        Generate the sales of one day, in chronological order.
+
+        The base number of sales is multiplied by the weight of the day, then
+        spread over the opening hours according to their activity.
         """
-        if current_date.weekday() == 6:  # Skip Sundays
+        number_of_transactions = round(
+            base_transactions_per_day * DAY_WEIGHTS[day.weekday()])
+        if number_of_transactions == 0:
             return []
 
-        day_weights = {0: 1.0, 1: 1.2, 2: 1.2, 3: 1.3, 4: 1.5, 5: 1.0, 6: 0.0}
-        hour_weights = {hour: 1.0 for hour in range(6, 21)}
+        hours = self.rng.choice(
+            list(HOUR_WEIGHTS),
+            size=number_of_transactions,
+            p=self._normalize(list(HOUR_WEIGHTS.values())))
+        seconds = self.rng.integers(0, 3600, size=number_of_transactions)
+        midnight = datetime.combine(day, time())
 
-        for h in range(6, 9):
-            hour_weights[h] = 1.5  # Morning rush
-        for h in range(11, 14):
-            hour_weights[h] = 2.0  # Lunch rush
-        for h in range(17, 20):
-            hour_weights[h] = 1.8  # Evening rush
-
-        total_hour_weight = sum(hour_weights.values())
-        daily_target = int(base_transactions_per_day *
-                        day_weights[current_date.weekday()])
-
-        transactions = []
-        transactions_per_hour = {
-            hour: int((hour_weights[hour] / total_hour_weight) * daily_target)
-            for hour in range(6, 21)
-        }
-
-        for hour, num_tx in transactions_per_hour.items():
-            for _ in range(num_tx):
-                timestamp = current_date.replace(
-                    hour=hour, minute=random.randint(0, 59))
-                transaction = self.generate_transaction(timestamp)
-                if transaction:
-                    transactions.append(transaction)
-
-        return transactions
+        return [
+            self.generate_transaction(midnight + timedelta(seconds=int(offset)))
+            for offset in np.sort(hours * 3600 + seconds)
+        ]
 
     def generate_historical_transactions(
             self,
-            start_date: str,
-            end_date: str,
-            base_transactions_per_day: int = 10_000) -> List[Transaction]:
+            start_date: date,
+            end_date: date,
+            base_transactions_per_day: int) -> list[Transaction]:
         """
-        Generates historical transactions across multiple processes.
+        Generate the sales of a period, both dates included, in chronological order.
         """
-        date_range = pd.date_range(start=start_date, end=end_date).to_list()
+        number_of_days = (end_date - start_date).days + 1
+        return [
+            transaction
+            for offset in range(number_of_days)
+            for transaction in self.generate_transactions_for_day(
+                start_date + timedelta(days=offset), base_transactions_per_day)
+        ]
 
-        with Pool() as pool:
-            results = list(tqdm(
-                pool.imap(
-                    generate_transactions_for_day_wrapper,
-                    # Pass the argument
-                    [(self, date, base_transactions_per_day) for date in date_range]),
-                total=len(date_range),
-                desc="Generating transactions"
-            ))
-        return [tx for sublist in results for tx in sublist]  # Flatten results
+    def get_seconds_until_next_transaction(
+            self,
+            timestamp: datetime,
+            base_transactions_per_day: int) -> float | None:
+        """
+        Draw the waiting time before the next live sale, or None when stores are closed.
+
+        Waiting times follow an exponential law, the usual model for independent
+        arrivals. The average rate is the one used for historical sales.
+        """
+        activity_weight = get_activity_weight(timestamp)
+        if activity_weight == 0.0:
+            return None
+
+        transactions_per_hour = (
+            base_transactions_per_day * activity_weight / sum(HOUR_WEIGHTS.values()))
+        return float(self.rng.exponential(3600 / transactions_per_hour))
