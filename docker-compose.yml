@@ -1,11 +1,11 @@
-# Sales stream: simulator -> Kafka -> PostgreSQL.
-# The Spark job and the dashboard come back in steps 4 and 5 of the rework.
+# Sales stream: simulator -> Kafka -> PostgreSQL, with live totals computed by Spark.
+# The dashboard comes back in step 5 of the rework.
 
 x-tastehub: &tastehub
   image: tastehub
   build: .
   init: true  # Forwards the stop signal, so that services stop at once
-  environment:
+  environment: &tastehub-environment
     DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     KAFKA_BROKER: kafka:9092
 
@@ -90,6 +90,22 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  # Computes the live totals by product and by store
+  spark:
+    image: tastehub-spark
+    build:
+      context: .
+      dockerfile: spark.Dockerfile
+    init: true
+    environment: *tastehub-environment
+    volumes:
+      - spark_checkpoints:/checkpoints
+    depends_on:
+      history:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   kafka_data:
+  spark_checkpoints:

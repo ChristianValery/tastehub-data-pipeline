@@ -1,5 +1,8 @@
 """
 Database tables.
+
+The consumer fills `transactions` and `items`, the Spark job fills the two tables
+of totals.
 """
 
 from datetime import datetime
@@ -57,3 +60,24 @@ class Item(Base):
         ForeignKey("products.product_id"), primary_key=True, index=True)
     quantity: Mapped[int]
     amount: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+
+
+class ProductTotal(Base):
+    """Live sales of a product during a 10-minute window, computed by Spark."""
+    __tablename__ = "product_totals"
+
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    product_id: Mapped[int] = mapped_column(
+        ForeignKey("products.product_id"), primary_key=True)
+    quantity: Mapped[int]
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
+
+
+class StoreTotal(Base):
+    """Live sales of a store during a 10-minute window, computed by Spark."""
+    __tablename__ = "store_totals"
+
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    store_id: Mapped[int] = mapped_column(ForeignKey("stores.store_id"), primary_key=True)
+    number_of_sales: Mapped[int]
+    amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
