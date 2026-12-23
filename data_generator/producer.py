@@ -2,33 +2,28 @@
 This script generates transactions in real-time and sends them to Kafka.
 
 The transactions are generated based on products, stores, and probabilities.
+The pace follows the opening hours and the rush hours of the stores.
 
 The transactions are sent to the Kafka topic 'transactions_topic'.
 """
 
 
-import os
-import random
-from time import sleep
-from datetime import datetime
 import json
 import logging
-from typing import List, Tuple
+import os
+from datetime import datetime
+from decimal import Decimal
+from time import sleep
 
 import pandas as pd
 from dotenv import load_dotenv
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.exc import SQLAlchemyError
-
 from kafka import KafkaProducer
 from kafka.errors import NoBrokersAvailable
+from sqlalchemy import create_engine
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import sessionmaker
 
-from transaction_generator import (
-    Product,
-    Store,
-    TransactionSimulator)
-
+from transaction_generator import Product, Store, TransactionSimulator
 
 # Configure logging
 logging.basicConfig(level=logging.INFO,
@@ -41,7 +36,10 @@ load_dotenv()
 KAFKA_BROKER = os.getenv('KAFKA_BROKER', 'kafka:9092')
 TRANSACTION_TOPIC = 'transactions_topic'
 DATABASE_URL = os.getenv('DATABASE_URL')
-BATCH_SIZE = 100
+
+# Ten times the pace of the historical data, so that the live view keeps moving
+BASE_TRANSACTIONS_PER_DAY = 10_000
+CLOSED_STORES_WAIT_SECONDS = 60
 
 
 # Initialize database connection
@@ -49,7 +47,7 @@ engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
-def load_products() -> List[Product]:
+def load_products() -> tuple[list[Product], list[float]]:
     """
     Load products information from the database.
     """
@@ -57,15 +55,15 @@ def load_products() -> List[Product]:
         products_df = pd.read_sql_table('products', engine)
         return [
             Product(row['product_id'], row['name'],
-                    row['price'], row['category'])
+                    Decimal(str(row['price'])), row['category'])
             for _, row in products_df.iterrows()
-        ]
+        ], products_df["probability"].tolist()
     except SQLAlchemyError as e:
         logging.error("Failed to read products from database: %s", e)
-        return []
+        return [], []
 
 
-def load_stores() -> Tuple[List[Store], List[float]]:
+def load_stores() -> tuple[list[Store], list[float]]:
     """
     Load stores information from the database.
     """
@@ -110,33 +108,32 @@ def produce_transactions(
     """
     while True:
         now = datetime.now()
-        base_prob, _ = simulator.get_transaction_probability(now)
+        waiting_time = simulator.get_seconds_until_next_transaction(
+            now, BASE_TRANSACTIONS_PER_DAY)
 
-        if base_prob == 0.0:
-            sleep(60)
+        if waiting_time is None:
+            sleep(CLOSED_STORES_WAIT_SECONDS)
             continue
 
-        transaction = simulator.generate_transaction()
-        if transaction:
-            # Convert Transaction object to a dictionary, ensuring 'items' are also dictionaries
-            transaction_dict = {
-                "store_id": transaction.store_id,
-                "timestamp": transaction.timestamp,
-                "total_amount": round(transaction.total_amount, 2),
-                "items": [
-                    {
-                        "product_id": item.product_id,
-                        "quantity": item.quantity,
-                        "amount": round(item.amount, 2)
-                    } for item in transaction.items
-                ]
-            }
+        transaction = simulator.generate_transaction(now)
+        # JSON has no date or decimal type: they are sent as text and as numbers
+        transaction_dict = {
+            "store_id": transaction.store_id,
+            "timestamp": transaction.timestamp.strftime('%Y-%m-%d %H:%M:%S'),
+            "total_amount": float(transaction.total_amount),
+            "items": [
+                {
+                    "product_id": item.product_id,
+                    "quantity": item.quantity,
+                    "amount": float(item.amount)
+                } for item in transaction.items
+            ]
+        }
 
-            producer.send(TRANSACTION_TOPIC, value=transaction_dict)
-            logging.info("Sent transaction to Kafka: %s", transaction_dict)
+        producer.send(TRANSACTION_TOPIC, value=transaction_dict)
+        logging.info("Sent transaction to Kafka: %s", transaction_dict)
 
-        sleep_time = max(4, int(random.expovariate(base_prob)))
-        sleep(sleep_time)
+        sleep(waiting_time)
 
 
 def main():
@@ -144,11 +141,12 @@ def main():
     Main function to generate transactions and send them to Kafka.
     """
     # Load products and stores
-    products = load_products()
-    stores, probabilities = load_stores()
+    products, product_probabilities = load_products()
+    stores, store_probabilities = load_stores()
 
     # Initialize transaction generator
-    simulator = TransactionSimulator(products, stores, probabilities)
+    simulator = TransactionSimulator(
+        products, stores, store_probabilities, product_probabilities)
 
     # Initialize Kafka Producer
     producer = connect_kafka()

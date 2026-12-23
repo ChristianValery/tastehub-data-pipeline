@@ -26,7 +26,31 @@ Two independent readers use the same Kafka topic. One stores every sale; the oth
 | [`database/`](database) | Table definitions, seed data (20 products, 20 shops), Kafka consumer |
 | [`spark_jobs/`](spark_jobs) | Spark streaming job |
 | [`dashboard/`](dashboard) | Streamlit application |
+| [`tests/`](tests) | Automated tests |
 | [`docker-compose.yml`](docker-compose.yml) | Definition of all services |
+
+## Simulated sales
+
+The simulator ([`transaction_generator.py`](data_generator/transaction_generator.py)) needs neither Kafka nor PostgreSQL. Its main rules:
+
+- the same random seed always gives the same sales;
+- shops open from 06:00 to 21:00 and close on Sundays, with rush hours in the morning, at lunch and in the evening;
+- cold drinks are chosen more often in summer and hot drinks in winter, at unchanged prices;
+- amounts are exact decimals, and each total is the sum of its items.
+
+The history covers the last 90 days, with a base of 1,000 sales per day. The live stream runs ten times faster, so that the dashboard has something to show.
+
+## Tests
+
+With Python 3.11 or 3.12, in a virtual environment:
+
+```bash
+pip install -r requirements-dev.txt
+ruff check .
+pytest
+```
+
+[GitHub Actions](.github/workflows/ci.yml) runs the same commands on every pull request.
 
 ## Known defects of the first version
 
@@ -34,14 +58,14 @@ Two independent readers use the same Kafka topic. One stores every sale; the oth
 - **Streaming totals:** the Spark job cannot write its results to PostgreSQL.
 - **Reliability:** the consumer can lose sales after a crash or an invalid message, and restarting the services deletes the existing data.
 - **Dashboard:** revenue is overstated, because a sale is counted once per item it contains, and the number of sales is wrong.
-- **Quality:** there are no automated tests and no continuous integration.
+- **Tests:** only the sales simulator is tested. The Kafka, Spark, PostgreSQL and dashboard code is not.
 
 ## Roadmap
 
 | Step | Goal | Status |
 |---|---|---|
-| 1 | Accurate README and safe configuration files | In review |
-| 2 | Reproducible sales generator, tests, continuous integration | Planned |
+| 1 | Accurate README and safe configuration files | Done |
+| 2 | Reproducible sales generator, tests, continuous integration | In review |
 | 3 | Kafka to PostgreSQL without loss or duplicates | Planned |
 | 4 | Spark totals checked against SQL totals | Planned |
 | 5 | Dashboard with tested indicators | Planned |

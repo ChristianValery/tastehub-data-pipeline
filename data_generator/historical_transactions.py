@@ -1,36 +1,25 @@
 """
-This script generates transactions in real-time and sends them to Kafka.
+This script generates the sales of the last 90 days and inserts them into the database.
 
-It also inserts historical transactions into the database.
-
-The transactions are generated based on products, stores, and probabilities.
-
-The transactions are sent to the Kafka topic 'transactions_topic'.
-
-The historical transactions are inserted into the 'transactions' and 'items' tables in the database.
+The sales are written to the 'transactions' and 'items' tables, without going through Kafka.
 """
 
 
-import os
-from datetime import datetime, timedelta
-import logging
-from typing import List, Tuple
 import calendar
+import logging
+import os
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 
 import pandas as pd
 from dotenv import load_dotenv
-from sqlalchemy import create_engine
-from sqlalchemy import text
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import sessionmaker
 from tqdm import tqdm
 
-from transaction_generator import (
-    Product,
-    Store,
-    TransactionSimulator)
-from models import Transaction, Item
-
+from models import Item, Transaction
+from transaction_generator import Product, Store, TransactionSimulator
 
 # Configure logging
 logging.basicConfig(level=logging.INFO,
@@ -40,7 +29,10 @@ logging.basicConfig(level=logging.INFO,
 load_dotenv()
 
 DATABASE_URL = os.getenv('DATABASE_URL')
-BATCH_SIZE = 100
+
+HISTORY_DAYS = 90
+BASE_TRANSACTIONS_PER_DAY = 1_000
+RANDOM_SEED = 42
 
 
 # Initialize database connection
@@ -48,7 +40,7 @@ engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
-def load_products() -> Tuple[List[Product], List[float]]:
+def load_products() -> tuple[list[Product], list[float]]:
     """
     Load products information from the database.
     """
@@ -56,15 +48,15 @@ def load_products() -> Tuple[List[Product], List[float]]:
         products_df = pd.read_sql_table('products', engine)
         return [
             Product(row['product_id'], row['name'],
-                    row['price'], row['category'])
+                    Decimal(str(row['price'])), row['category'])
             for _, row in products_df.iterrows()
         ], products_df["probability"].tolist()
     except SQLAlchemyError as e:
         logging.error("Failed to read products from database: %s", e)
-        return []
+        return [], []
 
 
-def load_stores() -> Tuple[List[Store], List[float]]:
+def load_stores() -> tuple[list[Store], list[float]]:
     """
     Load stores information from the database.
     """
@@ -82,7 +74,7 @@ def load_stores() -> Tuple[List[Store], List[float]]:
         return [], []
 
 
-def get_date_intervals(start_date: str) -> List[Tuple[str, str]]:
+def get_date_intervals(start_date: str) -> list[tuple[str, str]]:
     """
     Generates date intervals from the start date to the day before today.
 
@@ -90,7 +82,7 @@ def get_date_intervals(start_date: str) -> List[Tuple[str, str]]:
     -----------
     start_date : str
         The start date in "YYYY-MM-DD" format.
-    
+
     Returns:
     --------
     intervals : list of tuples
@@ -148,7 +140,9 @@ def insert_historical_transactions(
     logging.info("Generating transactions from %s to %s ...",
                  start_date, end_date)
     transactions = simulator.generate_historical_transactions(
-        start_date, end_date, base_transactions_per_day=10_000)
+        date.fromisoformat(start_date),
+        date.fromisoformat(end_date),
+        BASE_TRANSACTIONS_PER_DAY)
     transactions_data = []
     items_data = []
 
@@ -195,7 +189,7 @@ def insert_historical_transactions(
 
 def main():
     """
-    Main function to generate transactions and send them to Kafka.
+    Main function to generate historical transactions and insert them into the database.
     """
     # Load products and stores
     products, product_probabilities = load_products()
@@ -203,9 +197,11 @@ def main():
 
     # Initialize transaction generator
     simulator = TransactionSimulator(
-        products, stores, store_probabilities, product_probabilities)
+        products, stores, store_probabilities, product_probabilities, seed=RANDOM_SEED)
 
-    date_intervals = get_date_intervals("2024-01-01")
+    # The history ends yesterday: today's sales come from the live stream
+    first_day = date.today() - timedelta(days=HISTORY_DAYS)
+    date_intervals = get_date_intervals(first_day.isoformat())
 
     for start_date, end_date in date_intervals:
         insert_historical_transactions(
