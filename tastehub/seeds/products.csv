@@ -1,0 +1,21 @@
+name,price,category,probability
+Regular Coffee,2.50,Hot Drinks,0.12
+Cappuccino,3.50,Hot Drinks,0.1
+Espresso,2.00,Hot Drinks,0.08
+Hot Chocolate,3.00,Hot Drinks,0.07
+Coca-Cola (330ml can),2.75,Cold Drinks,0.06
+Mineral Water (500ml bottle),2.50,Cold Drinks,0.05
+Orange Juice (330ml bottle),3.00,Cold Drinks,0.05
+Iced Tea (500ml bottle),3.25,Cold Drinks,0.04
+Croissant,1.50,Snacks,0.06
+Chocolate Bread,2.00,Snacks,0.05
+Ham and Cheese Sandwich,4.50,Snacks,0.07
+Vegetarian Wrap,4.75,Snacks,0.06
+Fruit Salad,3.50,Snacks,0.04
+Yogurt Parfait,3.75,Snacks,0.03
+Lay's Classic (40g bag),1.50,Chips and Crisps,0.02
+Doritos Nacho Cheese (40g bag),1.75,Chips and Crisps,0.02
+Mars Bar,1.25,Candy and Chocolate,0.02
+Snickers,1.25,Candy and Chocolate,0.02
+Twix,1.25,Candy and Chocolate,0.02
+KitKat,1.25,Candy and Chocolate,0.02
