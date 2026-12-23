@@ -10,10 +10,10 @@ from decimal import Decimal
 
 import pytest
 
-from transaction_generator import (
+from tastehub.sales import Product, Store
+from tastehub.simulator import (
     HOUR_WEIGHTS,
-    Product,
-    Store,
+    TIMEZONE,
     TransactionSimulator,
     get_activity_weight,
 )
@@ -54,9 +54,13 @@ def monday_sales():
 # Reproducibility
 
 def test_same_seed_gives_same_sales():
-    first = make_simulator(seed=7).generate_historical_transactions(MONDAY, SUNDAY, 100)
-    second = make_simulator(seed=7).generate_historical_transactions(MONDAY, SUNDAY, 100)
+    first = make_simulator(seed=7).generate_transactions_for_day(MONDAY, 100)
+    second = make_simulator(seed=7).generate_transactions_for_day(MONDAY, 100)
     assert first == second
+
+
+def test_identifiers_are_unique(monday_sales):
+    assert len({sale.id for sale in monday_sales}) == len(monday_sales)
 
 
 def test_different_seeds_give_different_sales():
@@ -136,8 +140,8 @@ def test_no_sale_on_sunday():
 def test_daily_sales_are_chronological_and_within_opening_hours(monday_sales):
     timestamps = [sale.timestamp for sale in monday_sales]
     assert timestamps == sorted(timestamps)
-    assert timestamps[0] >= datetime(2026, 3, 2, 6)
-    assert timestamps[-1] < datetime(2026, 3, 2, 21)
+    assert timestamps[0] >= datetime(2026, 3, 2, 6, tzinfo=TIMEZONE)
+    assert timestamps[-1] < datetime(2026, 3, 2, 21, tzinfo=TIMEZONE)
 
 
 def test_number_of_sales_follows_the_day_of_the_week(monday_sales):
@@ -146,16 +150,17 @@ def test_number_of_sales_follows_the_day_of_the_week(monday_sales):
     assert len(friday_sales) == 3_000
 
 
-def test_historical_period_includes_both_ends():
-    sales = make_simulator().generate_historical_transactions(MONDAY, FRIDAY, 100)
-    days = {sale.timestamp.date() for sale in sales}
-    assert days == {date(2026, 3, day) for day in range(2, 7)}
-
-
 def test_lunch_is_busier_than_a_quiet_hour(monday_sales):
     hours = Counter(sale.timestamp.hour for sale in monday_sales)
     assert set(hours) == set(HOUR_WEIGHTS)
     assert hours[12] / hours[15] == pytest.approx(2, rel=0.3)
+
+
+def test_times_are_local_in_winter_and_in_summer():
+    winter = make_simulator().generate_transactions_for_day(date(2026, 1, 5), 10)
+    summer = make_simulator().generate_transactions_for_day(date(2026, 7, 6), 10)
+    assert winter[0].timestamp.isoformat().endswith("+01:00")
+    assert summer[0].timestamp.isoformat().endswith("+02:00")
 
 
 # Seasons

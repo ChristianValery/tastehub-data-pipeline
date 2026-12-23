@@ -14,10 +14,15 @@ Three rules shape the simulated demand:
 
 
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
-from typing import NamedTuple
+from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import numpy as np
+
+from tastehub.sales import Product, Store, Transaction, TransactionItem
+
+# Opening hours are local: every simulated time carries this time zone
+TIMEZONE = ZoneInfo("Europe/Brussels")
 
 OPENING_HOUR = 6
 CLOSING_HOUR = 21  # Exclusive: the last sales happen before 21:00
@@ -42,36 +47,6 @@ QUANTITIES = [1, 2, 3, 4, 5, 6]
 QUANTITY_PROBABILITIES = [0.6, 0.2, 0.1, 0.07, 0.02, 0.01]
 
 AVERAGE_PRODUCTS_PER_TRANSACTION = 3
-
-
-class Product(NamedTuple):
-    """A product of the catalogue, with its unit price in euros."""
-    id: int
-    name: str
-    price: Decimal
-    category: str
-
-
-class Store(NamedTuple):
-    """A point of sale."""
-    id: int
-    name: str
-    city: str
-
-
-class TransactionItem(NamedTuple):
-    """One line of a sale: a product, its quantity and the amount in euros."""
-    product_id: int
-    quantity: int
-    amount: Decimal
-
-
-class Transaction(NamedTuple):
-    """A sale. Its total amount is the sum of the amounts of its items."""
-    store_id: int
-    timestamp: datetime
-    total_amount: Decimal
-    items: list[TransactionItem]
 
 
 def get_activity_weight(timestamp: datetime) -> float:
@@ -173,6 +148,8 @@ class TransactionSimulator:
                 product.id, int(quantity), product.price * int(quantity)))
 
         return Transaction(
+            # Drawn from the seeded generator, so identifiers are reproducible too
+            UUID(bytes=self.rng.bytes(16), version=4),
             store.id,
             timestamp,
             sum(item.amount for item in items),
@@ -198,27 +175,11 @@ class TransactionSimulator:
             size=number_of_transactions,
             p=self._normalize(list(HOUR_WEIGHTS.values())))
         seconds = self.rng.integers(0, 3600, size=number_of_transactions)
-        midnight = datetime.combine(day, time())
+        midnight = datetime.combine(day, time(), tzinfo=TIMEZONE)
 
         return [
             self.generate_transaction(midnight + timedelta(seconds=int(offset)))
             for offset in np.sort(hours * 3600 + seconds)
-        ]
-
-    def generate_historical_transactions(
-            self,
-            start_date: date,
-            end_date: date,
-            base_transactions_per_day: int) -> list[Transaction]:
-        """
-        Generate the sales of a period, both dates included, in chronological order.
-        """
-        number_of_days = (end_date - start_date).days + 1
-        return [
-            transaction
-            for offset in range(number_of_days)
-            for transaction in self.generate_transactions_for_day(
-                start_date + timedelta(days=offset), base_transactions_per_day)
         ]
 
     def get_seconds_until_next_transaction(

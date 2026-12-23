@@ -1,3 +1,14 @@
+# Sales stream: simulator -> Kafka -> PostgreSQL.
+# The Spark job and the dashboard come back in steps 4 and 5 of the rework.
+
+x-tastehub: &tastehub
+  image: tastehub
+  build: .
+  init: true  # Forwards the stop signal, so that services stop at once
+  environment:
+    DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    KAFKA_BROKER: kafka:9092
+
 services:
   postgres:
     image: postgres:16
@@ -5,132 +16,80 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
-      interval: 10s
+      # Through TCP: during its first start, PostgreSQL only listens on a local socket
+      test: ["CMD-SHELL", "pg_isready -h localhost -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
 
-  zookeeper:
-    image: confluentinc/cp-zookeeper:7.0.1
-    environment:
-      ZOOKEEPER_CLIENT_PORT: 2181
-      ZOOKEEPER_TICK_TIME: 2000
-    healthcheck:
-      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/2181"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 180s
-
+  # A single Kafka node, which also manages the cluster: no ZooKeeper
   kafka:
-    image: confluentinc/cp-kafka:7.0.1
-    depends_on:
-      zookeeper:
-        condition: service_healthy
+    image: apache/kafka:3.9.0
     environment:
-      KAFKA_BROKER_ID: 1
-      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://host.docker.internal:9092
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # INTERNAL serves the other containers, EXTERNAL the host machine
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      # One node, so one copy of each internal topic
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
     ports:
-      - "9092:9092"
-    healthcheck:
-      test: ["CMD", "nc", "-zv", "kafka", "9092"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 180s
-
-  db_setup:
-    build: ./database
-    command: python setup_db.py
-    env_file:
-      - .env
+      - "127.0.0.1:29092:29092"
     volumes:
-      - ./database:/app
+      - kafka_data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  # Creates the missing tables and topics, then stops
+  initialize:
+    <<: *tastehub
+    command: python -m tastehub.initialize
     depends_on:
       postgres:
         condition: service_healthy
+      kafka:
+        condition: service_healthy
 
-  historical_data:
-    build: ./data_generator
-    command: python historical_transactions.py
-    env_file:
-      - .env
-    volumes:
-      - ./data_generator:/app
+  # Generates 90 days of sales if the database has none, then stops
+  history:
+    <<: *tastehub
+    command: python -m tastehub.history
     depends_on:
-      db_setup:
+      initialize:
         condition: service_completed_successfully
 
   producer:
-    build: ./data_generator
-    command: python producer.py
-    env_file:
-      - .env
-    volumes:
-      - ./data_generator:/app
+    <<: *tastehub
+    command: python -m tastehub.producer
     depends_on:
-      kafka:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-    restart: always
+      history:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
   consumer:
-    build: ./database
-    command: python consumer.py
-    env_file:
-      - .env
-    volumes:
-      - ./database:/app
+    <<: *tastehub
+    command: python -m tastehub.consumer
     depends_on:
-      kafka:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-    restart: always
-
-  spark_streaming:
-    build: ./spark_jobs
-    env_file:
-      - .env
-    volumes:
-      - ./spark_jobs:/app
-    depends_on:
-      kafka:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-    restart: always
-
-  streamlit_app:
-    build: ./dashboard
-    ports:
-      - "8501:8501"
-    env_file:
-      - .env
-    volumes:
-      - ./dashboard:/app
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: always
-
-  pgadmin:
-    image: dpage/pgadmin4:6
-    environment:
-      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
-      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_DEFAULT_PASSWORD}
-    ports:
-      - "5050:80"
-    depends_on:
-      postgres:
-        condition: service_healthy
-    restart: always
+      history:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
 volumes:
   postgres_data:
+  kafka_data:
