@@ -5,18 +5,27 @@ set -euo pipefail
 
 SALES_SENT=50
 
-count_sales() {
-  docker compose exec -T postgres sh -c \
-    'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT count(*) FROM transactions"'
+query() {
+  docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$0"' "$1"
 }
 
-wait_for_sales() {
-  for _ in $(seq 30); do
-    if [ "$(count_sales)" -ge "$1" ]; then return; fi
+count_sales() {
+  query "SELECT count(*) FROM transactions"
+}
+
+# Number of sales in the totals computed by Spark
+count_spark_sales() {
+  query "SELECT coalesce(sum(number_of_sales), 0) FROM store_totals"
+}
+
+# Usage: wait_for <counting function> <minimum>
+wait_for() {
+  for _ in $(seq 90); do
+    if [ "$($1)" -ge "$2" ]; then return; fi
     sleep 1
   done
-  echo "Expected at least $1 sales, found $(count_sales)" >&2
-  docker compose logs --tail 50 producer consumer >&2
+  echo "$1: expected at least $2, found $($1)" >&2
+  docker compose logs --tail 50 producer consumer spark >&2
   exit 1
 }
 
@@ -28,8 +37,10 @@ echo "$before sales after the first start"
 
 echo "== Sending $SALES_SENT sales through Kafka"
 docker compose exec -T producer python -m tastehub.producer --count "$SALES_SENT"
-wait_for_sales $((before + SALES_SENT))
+wait_for count_sales $((before + SALES_SENT))
+wait_for count_spark_sales "$SALES_SENT"
 before=$(count_sales)
+spark_before=$(count_spark_sales)
 
 echo "== Full restart"
 docker compose down
@@ -37,8 +48,10 @@ docker compose up -d
 after=$(count_sales)
 echo "$before sales before the restart, $after after"
 [ "$after" -ge "$before" ]
+[ "$(count_spark_sales)" -ge "$spark_before" ]
 
 echo "== Sending $SALES_SENT more sales"
 docker compose exec -T producer python -m tastehub.producer --count "$SALES_SENT"
-wait_for_sales $((after + SALES_SENT))
+wait_for count_sales $((after + SALES_SENT))
+wait_for count_spark_sales $((spark_before + SALES_SENT))
 echo "Smoke test passed"

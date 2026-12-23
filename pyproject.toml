@@ -1,16 +1,19 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-# Integration tests need Kafka and PostgreSQL: run them with `pytest -m integration`
-addopts = "-m 'not integration'"
-markers = ["integration: needs running Kafka and PostgreSQL services"]
+# The other tests need Docker services: run them with `pytest -m integration` or `-m spark`
+addopts = "-m 'not integration and not spark'"
+markers = [
+    "integration: needs running Kafka and PostgreSQL services",
+    "spark: needs the same services and the Spark image",
+]
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
 src = ["."]
-# Folders of the first version, checked once they are reworked (steps 4 and 5)
-extend-exclude = ["spark_jobs", "dashboard"]
+# Folder of the first version, checked once it is reworked (step 5)
+extend-exclude = ["dashboard"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]

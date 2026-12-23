@@ -3,14 +3,25 @@ Conversion of sales to and from Kafka messages.
 
 A message is a JSON object. Amounts are written as JSON numbers and read back as
 exact decimals; times are written with their UTC offset.
+
+The consumer and the Spark job both use `parse_message`, so they accept and refuse
+the same messages.
 """
 
 import json
+import re
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
 from tastehub.sales import Transaction, TransactionItem
+
+# One fixed format: what Python accepts beyond it depends on its version
+TIMESTAMP_FORMAT = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{6})?[+-]\d\d:\d\d")
+
+# Largest values that the columns of the database can hold
+MAX_INTEGER = 2**31 - 1
+MAX_AMOUNT = Decimal("99999999.99")
 
 
 class InvalidMessageError(ValueError):
@@ -59,7 +70,7 @@ def parse_message(message: bytes | None) -> Transaction:
         transaction = Transaction(
             UUID(_read(data, "transaction_id", str)),
             _read_integer(data, "store_id"),
-            datetime.fromisoformat(_read(data, "timestamp", str)),
+            _read_timestamp(data, "timestamp"),
             _read_amount(data, "total_amount"),
             items)
     except InvalidMessageError:
@@ -67,8 +78,6 @@ def parse_message(message: bytes | None) -> Transaction:
     except ValueError as error:
         raise InvalidMessageError(str(error)) from error
 
-    if transaction.timestamp.tzinfo is None:
-        raise InvalidMessageError("timestamp has no UTC offset")
     if not items:
         raise InvalidMessageError("a sale needs at least one item")
     if len({item.product_id for item in items}) != len(items):
@@ -93,14 +102,24 @@ def _read(data: object, field: str, expected_type: type):
 def _read_integer(data: object, field: str) -> int:
     """Read an identifier or a quantity: both start at 1."""
     value = _read(data, field, int)
-    if value < 1:
-        raise InvalidMessageError(f"{field} must be at least 1")
+    if not 1 <= value <= MAX_INTEGER:
+        raise InvalidMessageError(f"{field} must be between 1 and {MAX_INTEGER}")
     return value
 
 
 def _read_amount(data: object, field: str) -> Decimal:
     """Read an amount in euros, with at most two decimals."""
     value = Decimal(_read(data, field, (int, Decimal)))
-    if value < 0 or value.as_tuple().exponent < -2:
-        raise InvalidMessageError(f"{field} must be positive, with at most two decimals")
-    return value
+    if not 0 <= value <= MAX_AMOUNT:
+        raise InvalidMessageError(f"{field} must be between 0 and {MAX_AMOUNT}")
+    if value.as_tuple().exponent < -2:
+        raise InvalidMessageError(f"{field} must have at most two decimals")
+    return value.quantize(Decimal("0.01"))
+
+
+def _read_timestamp(data: object, field: str) -> datetime:
+    """Read a time such as 2026-03-02T12:30:00+01:00."""
+    value = _read(data, field, str)
+    if not TIMESTAMP_FORMAT.fullmatch(value):
+        raise InvalidMessageError(f"{field} must look like 2026-03-02T12:30:00+01:00")
+    return datetime.fromisoformat(value)
