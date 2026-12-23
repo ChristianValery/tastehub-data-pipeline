@@ -54,4 +54,21 @@ echo "== Sending $SALES_SENT more sales"
 docker compose exec -T producer python -m tastehub.producer --count "$SALES_SENT"
 wait_for count_sales $((after + SALES_SENT))
 wait_for count_spark_sales $((spark_before + SALES_SENT))
+
+echo "== Dashboard"
+# Runs both pages in the container, on the real data
+docker compose exec -T dashboard python - <<'EOF'
+from streamlit.testing.v1 import AppTest
+
+app = AppTest.from_file("/app/dashboard/streamlit_app.py", default_timeout=60).run()
+for page in ["app_pages/history.py", "app_pages/live.py"]:
+    app.switch_page(page).run()
+    assert not app.exception, app.exception
+    values = [metric.value for metric in app.metric]
+    print(page, values)
+    assert len(values) == 3 and len(app.echarts_chart) == 3
+EOF
+curl --fail --silent --show-error --retry 10 --retry-all-errors --retry-delay 2 \
+  http://localhost:8501/_stcore/health
+echo
 echo "Smoke test passed"

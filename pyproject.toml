@@ -12,8 +12,6 @@ markers = [
 line-length = 100
 target-version = "py311"
 src = ["."]
-# Folder of the first version, checked once it is reworked (step 5)
-extend-exclude = ["dashboard"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
