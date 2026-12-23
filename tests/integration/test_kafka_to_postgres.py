@@ -89,7 +89,8 @@ def make_sales(engine):
 def publish(producer, messages):
     """Send raw messages to the topic of the sales."""
     for message in messages:
-        producer.send(config.TRANSACTIONS_TOPIC, message)
+        # The Kafka client only accepts an empty message if it has a key
+        producer.send(config.TRANSACTIONS_TOPIC, message, key=b"test")
     producer.flush()
 
 
