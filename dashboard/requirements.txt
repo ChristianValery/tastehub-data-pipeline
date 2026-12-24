@@ -1,7 +1,5 @@
-streamlit
-pandas
-plotly
-sqlalchemy
-psycopg2-binary
-watchdog
-python-dotenv
+# Packages of the dashboard, added to those of the other services
+-r ../requirements.txt
+pandas==3.1.2
+pydeck==0.9.4
+streamlit==1.69.0

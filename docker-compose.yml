@@ -1,5 +1,5 @@
-# Sales stream: simulator -> Kafka -> PostgreSQL, with live totals computed by Spark.
-# The dashboard comes back in step 5 of the rework.
+# Sales stream: simulator -> Kafka -> PostgreSQL, with live totals computed by Spark,
+# and a dashboard on http://localhost:8501
 
 x-tastehub: &tastehub
   image: tastehub
@@ -100,6 +100,25 @@ services:
     environment: *tastehub-environment
     volumes:
       - spark_checkpoints:/checkpoints
+    depends_on:
+      history:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  dashboard:
+    image: tastehub-dashboard
+    build:
+      context: .
+      dockerfile: dashboard.Dockerfile
+    init: true
+    environment: *tastehub-environment
+    ports:
+      - "127.0.0.1:8501:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:8501/_stcore/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     depends_on:
       history:
         condition: service_completed_successfully
