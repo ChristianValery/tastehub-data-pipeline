@@ -3,16 +3,17 @@ Generate live sales and send them to Kafka.
 
 The pace follows the opening hours and the rush hours of the stores. When they
 are closed, `--count 100` sends 100 sales at once, dated from the last opening.
+`--day 2026-03-02` sends a whole day of sales at once, as many as in the history.
 """
 
 import argparse
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from time import sleep
 
 from kafka import KafkaProducer
 
-from tastehub import config
+from tastehub import config, history
 from tastehub.messages import to_message
 from tastehub.sales import Transaction
 from tastehub.simulator import TIMEZONE, TransactionSimulator, get_activity_weight
@@ -52,6 +53,17 @@ def send_batch(producer: KafkaProducer, simulator: TransactionSimulator, count: 
     logger.info("%s sales sent, dated %s", count, moment)
 
 
+def send_day(producer: KafkaProducer, simulator: TransactionSimulator, day: date) -> None:
+    """Send all the sales of a day at once, in chronological order."""
+    transactions = simulator.generate_transactions_for_day(
+        day, history.BASE_TRANSACTIONS_PER_DAY)
+    if not transactions:
+        raise SystemExit(f"Stores are closed on {day:%A %d %B %Y}")
+    for transaction in transactions:
+        send(producer, transaction)
+    logger.info("%s sales sent for %s", len(transactions), day)
+
+
 def send_live_sales(producer: KafkaProducer, simulator: TransactionSimulator) -> None:
     """Send sales one at a time, at the pace of the simulated stores."""
     while True:
@@ -70,9 +82,12 @@ def send_live_sales(producer: KafkaProducer, simulator: TransactionSimulator) ->
 
 
 def main() -> None:
-    """Send live sales, or a fixed number of sales."""
+    """Send live sales, a fixed number of sales or a day of sales."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--count", type=int, help="send this number of sales, then stop")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--count", type=int, help="send this number of sales, then stop")
+    choice.add_argument(
+        "--day", type=date.fromisoformat, help="send the sales of this day, then stop")
     arguments = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO)
@@ -81,10 +96,12 @@ def main() -> None:
         simulator = create_simulator(connection)
     producer = create_producer()
 
-    if arguments.count is None:
-        send_live_sales(producer, simulator)
-    else:
+    if arguments.day is not None:
+        send_day(producer, simulator, arguments.day)
+    elif arguments.count is not None:
         send_batch(producer, simulator, arguments.count)
+    else:
+        send_live_sales(producer, simulator)
 
 
 if __name__ == "__main__":

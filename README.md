@@ -4,8 +4,6 @@ A portfolio project in data engineering: simulated sales from 20 shops across Be
 
 ![Sales history page: revenue, number of sales and average basket, then revenue by day, sales by hour and best products](docs/dashboard-history.png)
 
-> **Rework in progress.** The whole pipeline works and is tested with the real services. The online demo is still to come (see [Roadmap](#roadmap)).
-
 ## Architecture
 
 ```mermaid
@@ -24,9 +22,20 @@ flowchart LR
 | [`tastehub/`](tastehub) | Python package: simulator, producer, consumer, Spark job, indicators, database tables, catalogue of 20 products and 20 shops |
 | [`docker-compose.yml`](docker-compose.yml) | Services: PostgreSQL, Kafka, Spark, the TasteHub programs and the dashboard |
 | [`tests/`](tests) | Unit tests, integration tests and restart test |
-| [`dashboard/`](dashboard) | Streamlit application: sales history and live sales |
+| [`dashboard/`](dashboard) | Streamlit application: sales history and live sales, and the [recorded sample](dashboard/sample_data) of the demo |
 
-## Run it
+## Try the dashboard without Docker
+
+With Python 3.11 or 3.12, in a virtual environment:
+
+```bash
+pip install -r dashboard/requirements.txt
+streamlit run dashboard/streamlit_app.py
+```
+
+Without a database, the dashboard shows a recorded sample and says so. The sample comes from the real pipeline, run by [GitHub Actions](.github/workflows/sample.yml): 90 days of history, then one day of sales sent through Kafka and totalled by Spark. DuckDB reads it with the same SQL queries as PostgreSQL, and the tests check that both give the same results.
+
+## Run the whole pipeline
 
 You need Docker with Docker Compose, or a [GitHub Codespace](https://docs.github.com/en/codespaces) created from this repository, where both are already installed.
 
@@ -102,6 +111,18 @@ The simulator ([`simulator.py`](tastehub/simulator.py)) needs neither Kafka nor 
 
 The history covers the last 90 days, with a base of 1,000 sales per day. The live stream runs ten times faster, so that the dashboard has something to show. On the history page, days with live sales are therefore much higher than the others.
 
+## Technical choices
+
+| Choice | Reason |
+|---|---|
+| Kafka between the producer and the database | Sales are kept while the consumer or Spark is stopped, and both read them at their own pace |
+| Python consumer for the individual sales | Few messages per second: a simple program is enough, and its confirmations are easy to test |
+| Spark for the live totals | Shows a continuous computation with late data and restarts, checked by the SQL totals |
+| PostgreSQL | Unique keys make repeated messages harmless, and SQL computes the indicators |
+| DuckDB for the demo | Runs inside Python, so the demo needs no server |
+
+What a production system would need, and this project does not have: several Kafka nodes, encrypted and authenticated connections, monitoring with alerts, and managed database migrations.
+
 ## Tests
 
 With Python 3.11 or 3.12, in a virtual environment:
@@ -128,17 +149,6 @@ pytest -m spark
 ```
 
 [`tests/smoke_test.sh`](tests/smoke_test.sh) starts the whole pipeline, restarts it, and checks that the data is still there and that the dashboard displays it. [GitHub Actions](.github/workflows/ci.yml) runs all these tests on every pull request.
-
-## Roadmap
-
-| Step | Goal | Status |
-|---|---|---|
-| 1 | Accurate README and safe configuration files | Done |
-| 2 | Reproducible sales generator, tests, continuous integration | Done |
-| 3 | Kafka to PostgreSQL without loss or duplicates | Done |
-| 4 | Spark totals checked against SQL totals | Done |
-| 5 | Dashboard with tested indicators | In review |
-| 6 | Online demo on sample data, final documentation | Planned |
 
 ## Configuration
 

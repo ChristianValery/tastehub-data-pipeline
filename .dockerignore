@@ -2,5 +2,6 @@
 !requirements.txt
 !tastehub
 !dashboard
+dashboard/sample_data
 !.streamlit/config.toml
 **/__pycache__
