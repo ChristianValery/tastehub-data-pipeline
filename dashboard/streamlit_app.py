@@ -30,7 +30,7 @@ page = st.navigation(
 if is_sample():
     st.info(
         "The sales are simulated, and were recorded from the real pipeline: Kafka, Spark and "
-        "PostgreSQL. This online version does not run them. "
+        "PostgreSQL. This demo does not run them. "
         "[See the code and run it](https://github.com/ChristianValery/tastehub-data-pipeline)",
         title="Demo on a recorded sample", icon=":material/inventory_2:")
 page.run()
