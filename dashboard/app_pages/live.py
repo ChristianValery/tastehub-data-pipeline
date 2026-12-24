@@ -7,7 +7,7 @@ from datetime import timedelta
 import streamlit as st
 
 from dashboard.charts import COUNT, show_columns, show_ranking, show_summary
-from dashboard.data import get_now, load_live
+from dashboard.data import Live, get_now, is_sample, load_live
 from tastehub.simulator import get_activity_weight
 
 REFRESH_INTERVAL = "10s"
@@ -15,15 +15,18 @@ REFRESH_INTERVAL = "10s"
 MAX_SILENCE = timedelta(minutes=20)
 
 st.title("Live sales", anchor=False)
-st.caption("Computed by Spark from the Kafka stream, and refreshed every 10 seconds.")
+if is_sample():
+    st.caption(
+        "One recorded day, computed by Spark from the Kafka stream. In the real pipeline, this "
+        "page is refreshed every 10 seconds.")
+else:
+    st.caption("Computed by Spark from the Kafka stream, and refreshed every 10 seconds.")
 
 
-@st.fragment(run_every=REFRESH_INTERVAL)
-def show_live_sales() -> None:
+def show_status(live: Live | None) -> None:
+    """Tell whether shops are open, and whether sales arrive as they should."""
     now = get_now()
     is_open = get_activity_weight(now) > 0
-    live = load_live()
-
     if not is_open:
         st.info(
             "Shops open from 06:00 to 21:00, Monday to Saturday."
@@ -36,6 +39,13 @@ def show_live_sales() -> None:
             "`spark` services are running.",
             title="No recent sale", icon=":material/warning:")
 
+
+@st.fragment(run_every=None if is_sample() else REFRESH_INTERVAL)
+def show_live_sales() -> None:
+    live = load_live()
+    if not is_sample():
+        show_status(live)
+
     if live is None:
         st.write("No live sale has been processed yet.")
         return
@@ -44,7 +54,8 @@ def show_live_sales() -> None:
     busiest = live.windows.loc[live.windows["number_of_sales"].idxmax()]
     with st.card(
             "Sales by 10-minute window",
-            caption=f"{live.last_window:%A %d %B}. The last window may still be filling"):
+            caption=f"{live.last_window:%A %d %B %Y}"
+            + ("" if is_sample() else ". The last window may still be filling")):
         show_columns(
             live.windows.assign(
                 window_start=[f"{start:%H:%M}" for start in live.windows["window_start"]]),

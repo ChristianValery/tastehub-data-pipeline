@@ -7,8 +7,10 @@ from datetime import date, datetime
 import pytest
 
 from tastehub.history import HISTORY_DAYS, generate_history
-from tastehub.producer import get_last_opening
+from tastehub.messages import parse_message
+from tastehub.producer import get_last_opening, send_day
 from tastehub.simulator import TIMEZONE
+from tests.test_simulator import make_simulator
 
 
 @pytest.mark.parametrize("now, expected", [
@@ -43,3 +45,32 @@ def test_history_covers_the_last_days_and_ends_yesterday():
     assert len(simulator.days) == len(set(simulator.days)) == HISTORY_DAYS
     assert simulator.days == sorted(simulator.days)
     assert simulator.days[-1] == date(2026, 3, 1)
+
+
+class RecordingProducer:
+    """Record the messages instead of sending them to Kafka."""
+    def __init__(self):
+        self.messages = []
+
+    def send(self, topic, message):
+        self.messages.append(message)
+        return self
+
+    def get(self, timeout):
+        """Kafka confirms every message."""
+
+
+def test_a_day_is_sent_in_chronological_order():
+    producer = RecordingProducer()
+    send_day(producer, make_simulator(), date(2026, 3, 2))
+    times = [parse_message(message).timestamp for message in producer.messages]
+    assert len(times) == 1_000  # Monday has the base number of sales
+    assert times == sorted(times)
+    assert {time.date() for time in times} == {date(2026, 3, 2)}
+
+
+def test_no_sale_is_sent_for_a_closed_day():
+    producer = RecordingProducer()
+    with pytest.raises(SystemExit, match="closed on Sunday"):
+        send_day(producer, make_simulator(), date(2026, 3, 1))
+    assert producer.messages == []

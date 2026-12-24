@@ -1,5 +1,7 @@
 # Packages of the dashboard, added to those of the other services
 -r ../requirements.txt
+duckdb==2.0.1
+duckdb-engine==0.17.0
 pandas==3.1.2
 pydeck==0.9.4
 streamlit==1.69.0

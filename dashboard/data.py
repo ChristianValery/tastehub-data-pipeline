@@ -2,6 +2,7 @@
 Access to the indicators from the pages of the dashboard.
 """
 
+import os
 from datetime import datetime
 from typing import NamedTuple
 
@@ -9,6 +10,7 @@ import pandas as pd
 import streamlit as st
 from sqlalchemy import Engine
 
+from dashboard.sample import create_sample_engine
 from tastehub import config, indicators
 from tastehub.indicators import Filters, Summary
 from tastehub.simulator import TIMEZONE
@@ -36,13 +38,18 @@ class Live(NamedTuple):
     stores: pd.DataFrame
 
 
+def is_sample() -> bool:
+    """Tell whether the dashboard shows the recorded sample, for lack of a database."""
+    return "DATABASE_URL" not in os.environ
+
+
 def get_now() -> datetime:
     return datetime.now(TIMEZONE)
 
 
 @st.cache_resource
 def get_engine() -> Engine:
-    return config.create_database_engine()
+    return create_sample_engine() if is_sample() else config.create_database_engine()
 
 
 def to_table(rows: list[NamedTuple]) -> pd.DataFrame:
